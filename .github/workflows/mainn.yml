@@ -1,0 +1,89 @@
+# Fichier a placer dans : .github/workflows/android-apk.yml
+# Construit un APK de TEST de NIONSO IA Studio.
+name: Build NIONSO Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: "Adresse HTTPS du serveur (vide = secret VITE_API_BASE_URL)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Recuperer le code
+        uses: actions/checkout@v4
+
+      - name: Verifier le projet et l'adresse du serveur
+        env:
+          INPUT_URL: ${{ inputs.api_url }}
+          SECRET_URL: ${{ secrets.VITE_API_BASE_URL }}
+        run: |
+          for f in package.json capacitor.config.ts vite.config.ts; do
+            [ -f "$f" ] || { echo "::error::Fichier absent a la racine du depot : $f"; exit 1; }
+          done
+          URL="${INPUT_URL:-$SECRET_URL}"
+          URL="${URL%/}"
+          case "$URL" in
+            https://?*) ;;
+            *) echo "::error::Indiquez une adresse commencant par https://"; exit 1 ;;
+          esac
+          case "$URL" in
+            */api) echo "::error::Retirez /api a la fin de l'adresse"; exit 1 ;;
+          esac
+          echo "VITE_API_BASE_URL=$URL" >> "$GITHUB_ENV"
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Installer Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Installer le SDK Android
+        uses: android-actions/setup-android@v3
+
+      - name: Installer les dependances
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Construire l'interface web
+        run: npm run build
+
+      - name: Preparer le projet Android
+        run: |
+          # Capacitor lit capacitor.config.ts avec TypeScript 5 ou 6, pas 7
+          npm install --no-save --legacy-peer-deps --no-audit --no-fund typescript@5
+          [ -d android ] || npx cap add android
+          npx cap sync android
+
+      - name: Compiler l'APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Renommer l'APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk "nionso-ia-studio-test-${{ github.run_number }}.apk"
+
+      - name: Mettre l'APK a disposition
+        uses: actions/upload-artifact@v4
+        with:
+          name: nionso-ia-studio-debug-apk
+          path: nionso-ia-studio-test-*.apk
+          if-no-files-found: error
+          retention-days: 30
